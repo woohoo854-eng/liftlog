@@ -7,7 +7,7 @@ const app = document.getElementById('app');
 const nav = document.getElementById('nav');
 const toastEl = document.getElementById('toast');
 
-const DEFAULT_RIR = 2;
+const DEFAULT_RIR = null; // no default: RIR must be tapped on every set
 const BACKUP_WARN_DAYS = 7;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -174,7 +174,11 @@ function progressionHint(ex, last) {
   const working = ex.assisted ? Math.min(...loads) : Math.max(...loads);
   const top = sets.filter(s => loadOf(ex, s) === working);
   if (top.some(s => s.reps < ex.repMin)) return { text: 'Too heavy for range', cls: 'warn' };
-  if (top.every(s => s.reps >= ex.repMax && s.rir != null && s.rir >= 1)) return { text: ex.assisted ? 'Reduce assist' : 'Add weight', cls: '' };
+  if (top.every(s => s.reps >= ex.repMax && s.rir != null && s.rir >= 1)) {
+    // Every set 3+ reps past the top: the weight is well short, so suggest two steps.
+    const big = top.every(s => s.reps >= ex.repMax + 3);
+    return { text: `${ex.assisted ? 'Reduce assist' : 'Add weight'}${big ? ' (2 steps)' : ''}`, cls: '' };
+  }
   return null;
 }
 
@@ -427,7 +431,7 @@ function fieldsHtml(m, vals) {
       <button type="button" data-step="reps" data-dir="1" aria-label="More reps">+</button>
     </div>
 
-    <div class="field-label"><span>RIR</span><small>reps in reserve</small></div>
+    <div class="field-label"><span>RIR</span><small>${vals.lastSet ? 'last set: aim 0–1' : 'reps in reserve'}</small></div>
     <div class="rir">
       ${[0, 1, 2, 3, 4, 5].map(n => `<label><input type="radio" name="rir" value="${n}"${String(n) === String(vals.rir) ? ' checked' : ''}><span>${n}</span></label>`).join('')}
     </div>
@@ -459,6 +463,7 @@ function readFields(form, m) {
   if (!Number.isFinite(entry) || entry < 0) return { error: m.unit === 'level' ? 'Enter a level.' : 'Enter a weight.' };
   if (!Number.isInteger(reps) || reps < 1) return { error: 'Enter reps.' };
   const rir = form.elements.rir.value;
+  if (rir === '') return { error: 'Tap RIR (reps in reserve).' };
   const weight = round2(m.perSideEntry ? m.bar.weight + 2 * entry : entry);
   return {
     fields: {
@@ -710,7 +715,7 @@ async function renderLogger(exId, editId) {
     ${lastMatch ? `<div class="lastset">Last time, set ${position + 1}: ${fmtSet(ex, lastMatch)}</div>` : ''}
 
     <form id="setform" autocomplete="off" novalidate>
-      ${fieldsHtml(m, { entry, reps: editing?.reps ?? '', rir: editing ? editing.rir : DEFAULT_RIR, notes: editing?.notes ?? '', repsPlaceholder: lastMatch?.reps ?? '' })}
+      ${fieldsHtml(m, { entry, reps: editing?.reps ?? '', rir: editing ? editing.rir : DEFAULT_RIR, notes: editing?.notes ?? '', repsPlaceholder: lastMatch?.reps ?? '', lastSet: !editing && setNum >= ex.sets })}
       ${editing ? '<button type="button" class="cancel" data-cancel>Cancel edit</button>' : ''}
     </form>
 
