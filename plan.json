@@ -114,9 +114,23 @@
         "sets": 3,
         "repMin": 12,
         "repMax": 15,
-        "note": "One arm at a time, low pulley",
+        "note": "One arm at a time",
         "perSide": true,
-        "unit": "level"
+        "unit": "level",
+        "variants": [
+          {
+            "key": "cable",
+            "label": "Cable",
+            "unit": "level",
+            "note": "Low pulley"
+          },
+          {
+            "key": "dumbbell",
+            "label": "Dumbbell",
+            "unit": "lb",
+            "note": "Log one dumbbell's weight"
+          }
+        ]
       },
       {
         "id": "arm-curl",
@@ -466,6 +480,7 @@
             "key": "ab-machine",
             "label": "Ab Machine #12",
             "unit": "lb",
+            "note": "Peg numbers are the weight in lb: log the peg number as the weight",
             "bodyweight": false
           }
         ]
