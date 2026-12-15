@@ -224,6 +224,7 @@ function coach(ex, sets, today, vkey) {
   const { top } = last;
   const m = model(ex, vkey, last.unit);
   const ref = top[top.length - 1];
+  const minRir = m.v?.minRir ?? ex.minRir ?? 0;  // e.g. barbell with no spotter: never coach toward failure
   const gap = daysBetween(last.date, today);
   const n = Math.max(ex.sets || 0, top.length);
   const range = `${ex.repMin}–${ex.repMax}`;
@@ -263,7 +264,13 @@ function coach(ex, sets, today, vkey) {
   if (run.length === STALL_SESSIONS && run.every(h => h.load === last.load && h.unit === last.unit)
       && avgOf(top.map(s => s.reps)) <= avgOf(run[run.length - 1].top.map(s => s.reps))) {
     const drop = tenPercentSteps(m, ref);
-    if (avgOf(top.map(s => s.rir ?? 0)) >= 2 || !drop) {
+    if (minRir && drop) {
+      const others = (ex.variants ?? []).filter(x => x.key !== vkey).map(x => x.label);
+      return { text: 'Stalled: reset', cls: 'warn',
+        why: `No rep gain in ${STALL_SESSIONS} sessions. Keeping ${minRir}+ in reserve, so drop about 10% and build back${others.length ? `, or switch to ${others.join(' / ')}` : ''}.`,
+        next: `${loadText(m, ref, -drop)} × ${ex.repMax}` };
+    }
+    if ((!minRir && avgOf(top.map(s => s.rir ?? 0)) >= 2) || !drop) {
       const why = drop ? 'with 2+ in reserve. Take each set to RIR 1.' : 'Beat last time by a rep on any set.';
       return { text: 'Stalled', cls: 'warn', why: `No rep gain in ${STALL_SESSIONS} sessions${drop ? ', ' : '. '}${why}`, next: hold };
     }
@@ -272,7 +279,7 @@ function coach(ex, sets, today, vkey) {
   }
 
   const short = top.filter(s => s.reps < ex.repMax);
-  const why = short.length && avgOf(short.map(s => s.rir ?? 0)) >= 2 ? 'You logged 2+ in reserve last time. Use them.' : '';
+  const why = short.length && avgOf(short.map(s => s.rir ?? 0)) >= minRir + 2 ? `You logged ${minRir + 2}+ in reserve last time. Use them.` : '';
   return { text: '', cls: '', why, next: hold };
 }
 
@@ -533,7 +540,7 @@ function fieldsHtml(m, vals) {
       <button type="button" data-step="reps" data-dir="1" aria-label="More reps">+</button>
     </div>
 
-    <div class="field-label"><span>RIR</span><small>${vals.lastSet ? 'last set: aim 0–1' : 'reps in reserve'}</small></div>
+    <div class="field-label"><span>RIR</span><small>${vals.lastSet ? (m.v?.minRir ? `last set: keep ${m.v.minRir}+` : 'last set: aim 0–1') : 'reps in reserve'}</small></div>
     <div class="rir">
       ${[0, 1, 2, 3, 4, 5].map(n => `<label><input type="radio" name="rir" value="${n}"${String(n) === String(vals.rir) ? ' checked' : ''}><span>${n}</span></label>`).join('')}
     </div>

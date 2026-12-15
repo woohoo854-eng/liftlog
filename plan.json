@@ -63,7 +63,9 @@
             "label": "Barbell",
             "unit": "lb",
             "barWeight": 45,
-            "perSideEntry": true
+            "perSideEntry": true,
+            "minRir": 2,
+            "note": "No spotter: keep 2+ reps in reserve"
           }
         ],
         "rest": 90
