@@ -106,6 +106,11 @@ body.logging .bottom-nav { display: none; }
   display: inline-block; margin-top: 8px; padding: 3px 10px; border-radius: 999px;
   background: var(--good); color: var(--on-good); font-size: .82rem; font-weight: 800;
 }
+.coach { margin-top: 6px; }
+.coach .badge { margin: 0 0 4px; }
+.next { font-size: .92rem; font-weight: 700; }
+.next .lbl { font-size: .7rem; font-weight: 800; letter-spacing: .07em; color: var(--accent); margin-right: 6px; }
+.why { color: var(--muted); font-size: .85rem; margin-top: 2px; }
 
 .picker { display: grid; gap: 10px; margin-top: 16px; }
 

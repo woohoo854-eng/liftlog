@@ -164,25 +164,127 @@ function lastSession(ex, sets, today, vkey) {
   return { date, sets: pool.filter(s => s.date === date).sort(bySetNumber) };
 }
 
-// Working weight = heaviest load (lowest assist) last session. Judge only the sets at that load.
-function progressionHint(ex, last) {
-  if (!last || ex.repMin == null || ex.repMax == null) return null;
-  const unit = unitOf(last.sets[last.sets.length - 1]);
-  const sets = last.sets.filter(s => (ex.assistChart || unitOf(s) === unit) && loadOf(ex, s) != null);
-  if (!sets.length) return null;
-  const loads = sets.map(s => loadOf(ex, s));
-  const working = ex.assisted ? Math.min(...loads) : Math.max(...loads);
-  const top = sets.filter(s => loadOf(ex, s) === working);
-  if (top.some(s => s.reps < ex.repMin)) return { text: 'Too heavy for range', cls: 'warn' };
-  if (top.every(s => s.reps >= ex.repMax && s.rir != null && s.rir >= 1)) {
-    // Every set 3+ reps past the top: the weight is well short, so suggest two steps.
-    const big = top.every(s => s.reps >= ex.repMax + 3);
-    return { text: `${ex.assisted ? 'Reduce assist' : 'Add weight'}${big ? ' (2 steps)' : ''}`, cls: '' };
+const BREAK_HOLD_DAYS = 14;  // this long since last time: repeat the weight before adding more
+const BREAK_DROP_DAYS = 28;  // this long: come back about 10% lighter for a session
+const STALL_SESSIONS = 3;    // same weight this many sessions with no rep gain: stalled
+
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+const avgOf = xs => xs.reduce((a, x) => a + x, 0) / xs.length;
+
+// Sessions of this variant before today, newest first. Each keeps only its working sets:
+// the heaviest load (least assist) in the unit of that session's last set.
+function sessionsBefore(ex, sets, today, vkey) {
+  const byDate = new Map();
+  for (const s of sets) {
+    if (s.date >= today || variantKeyOf(ex, s) !== vkey) continue;
+    if (!byDate.has(s.date)) byDate.set(s.date, []);
+    byDate.get(s.date).push(s);
   }
-  return null;
+  return [...byDate.keys()].sort().reverse().map(date => {
+    const list = byDate.get(date).sort(bySetNumber);
+    const unit = unitOf(list[list.length - 1]);
+    const pool = list.filter(s => (ex.assistChart || unitOf(s) === unit) && loadOf(ex, s) != null);
+    if (!pool.length) return null;
+    const loads = pool.map(s => loadOf(ex, s));
+    const load = ex.assisted ? Math.min(...loads) : Math.max(...loads);
+    const top = pool.filter(s => loadOf(ex, s) === load);
+    return { date, load, unit: unitOf(top[top.length - 1]), top };
+  }).filter(Boolean);
 }
 
-const hintBadge = h => (h ? `<span class="badge ${h.cls}">${h.text}</span>` : '');
+// A load `steps` steps harder (negative = easier) than set s, formatted like LAST TIME.
+// Assisted exercises get harder by taking assist away.
+function loadText(m, s, steps) {
+  const delta = steps * (m.ex.assisted ? -1 : 1) * m.step;
+  const variant = m.ex.variants ? m.vkey : null;
+  if (m.perSideEntry) {
+    const perSide = Math.max(0, round2((s.perSide ?? (s.weight - m.bar.weight) / 2) + delta));
+    return fmtLoad(m.ex, { weight: round2(m.bar.weight + 2 * perSide), perSide, unit: m.unit, variant });
+  }
+  const weight = Math.max(0, round2(s.weight + delta));
+  return fmtLoad(m.ex, { weight, unit: m.unit, variant, assistLb: assistLbFor(m.ex, m.unit, weight) });
+}
+
+// Steps that make roughly a 10% lighter load: at least one, or 0 when a single step is too
+// coarse (over 15% of the load, e.g. pin 2 -> 1) to be a sensible reset.
+function tenPercentSteps(m, s) {
+  if (m.ex.assisted) return 1;
+  const step = m.perSideEntry ? 2 * m.step : m.step;
+  if (!(s.weight > 0) || step / s.weight > 0.15) return 0;
+  return Math.max(1, Math.round((0.1 * s.weight) / step));
+}
+
+// What to do next session, judged on last session's working sets (double progression):
+// { text: badge or '', cls, why: one-line reason or '', next: target line }.
+function coach(ex, sets, today, vkey) {
+  if (ex.repMin == null || ex.repMax == null) return null;
+  const hist = sessionsBefore(ex, sets, today, vkey);
+  const last = hist[0];
+  if (!last) return null;
+  const { top } = last;
+  const m = model(ex, vkey, last.unit);
+  const ref = top[top.length - 1];
+  const gap = daysBetween(last.date, today);
+  const n = Math.max(ex.sets || 0, top.length);
+  const range = `${ex.repMin}–${ex.repMax}`;
+  const plus1 = top.map(s => Math.min(ex.repMax, Math.max(ex.repMin, s.reps + 1)));
+  const targets = Array.from({ length: n }, (_, i) => plus1[Math.min(i, plus1.length - 1)]).join(', ');
+  const hold = `${loadText(m, ref, 0)} × ${targets}`;
+
+  if (gap >= BREAK_DROP_DAYS) {
+    const drop = tenPercentSteps(m, ref);
+    return { text: `Back after ${gap} days`, cls: 'warn',
+      why: drop ? 'Ease back in: about 10% lighter for one session.' : 'Ease back in: keep 2 reps in reserve this session.',
+      next: `${loadText(m, ref, -drop)} × ${range}` };
+  }
+
+  // Too heavy only when most working sets miss the range; one faded set is normal.
+  const below = top.filter(s => s.reps < ex.repMin).length;
+  if (below * 2 > top.length) {
+    return { text: 'Too heavy for range', cls: 'warn', why: `${below} of ${top.length} sets under ${ex.repMin} reps.`,
+      next: `${loadText(m, ref, -1)} × ${ex.repMin}+` };
+  }
+
+  // Every set at the top of the range. Earlier sets need a rep in reserve; the last set may go to failure.
+  const allTop = top.every(s => s.reps >= ex.repMax);
+  const spare = top.every((s, i) => (s.rir ?? 0) >= 1 || (i === top.length - 1 && top.length > 1));
+  if (allTop && spare) {
+    if (gap >= BREAK_HOLD_DAYS) {
+      return { text: `Back after ${gap} days`, cls: '', why: 'Repeat this weight once before adding more.',
+        next: `${loadText(m, ref, 0)} × ${ex.repMax}` };
+    }
+    const big = top.every(s => s.reps >= ex.repMax + 3);
+    return { text: `${ex.assisted ? 'Reduce assist' : 'Add weight'}${big ? ' (2 steps)' : ''}`, cls: '',
+      why: `Every set hit ${big ? ex.repMax + 3 : ex.repMax}+ reps.`, next: `${loadText(m, ref, big ? 2 : 1)} × ${ex.repMin}+` };
+  }
+
+  // Stalled: the same load and unit for the last few sessions with no gain in average reps.
+  const run = hist.slice(0, STALL_SESSIONS);
+  if (run.length === STALL_SESSIONS && run.every(h => h.load === last.load && h.unit === last.unit)
+      && avgOf(top.map(s => s.reps)) <= avgOf(run[run.length - 1].top.map(s => s.reps))) {
+    const drop = tenPercentSteps(m, ref);
+    if (avgOf(top.map(s => s.rir ?? 0)) >= 2 || !drop) {
+      const why = drop ? 'with 2+ in reserve. Take each set to RIR 1.' : 'Beat last time by a rep on any set.';
+      return { text: 'Stalled', cls: 'warn', why: `No rep gain in ${STALL_SESSIONS} sessions${drop ? ', ' : '. '}${why}`, next: hold };
+    }
+    return { text: 'Stalled: reset', cls: 'warn', why: `No rep gain in ${STALL_SESSIONS} sessions near failure. Drop about 10% and build back.`,
+      next: `${loadText(m, ref, -drop)} × ${ex.repMax}` };
+  }
+
+  const short = top.filter(s => s.reps < ex.repMax);
+  const why = short.length && avgOf(short.map(s => s.rir ?? 0)) >= 2 ? 'You logged 2+ in reserve last time. Use them.' : '';
+  return { text: '', cls: '', why, next: hold };
+}
+
+function coachHtml(c) {
+  if (!c) return '';
+  return `
+    <div class="coach">
+      ${c.text ? `<span class="badge ${c.cls}">${esc(c.text)}</span>` : ''}
+      <div class="next"><span class="lbl">NEXT</span>${esc(c.next)}</div>
+      ${c.why ? `<div class="why">${esc(c.why)}</div>` : ''}
+    </div>`;
+}
 
 // ---------- data ----------
 
@@ -511,7 +613,7 @@ function card(ex, ctx, info) {
       <div class="meta">${esc(metaText(ex, info.vkey))}</div>
       ${ex.note ? `<div class="note">${esc(ex.note)}</div>` : ''}
       ${lastText(ex, info.last)}
-      ${hintBadge(progressionHint(ex, info.last))}
+      ${coachHtml(info.coach)}
     </a>`;
 }
 
@@ -537,7 +639,7 @@ async function renderToday() {
   const info = Object.fromEntries(await Promise.all(ctx.list.map(async ex => {
     const sets = await exerciseSets(ex.id);
     const vkey = defaultVariant(ex, sets);
-    return [ex.id, { vkey, last: lastSession(ex, sets, ctx.today, vkey) }];
+    return [ex.id, { vkey, last: lastSession(ex, sets, ctx.today, vkey), coach: coach(ex, sets, ctx.today, vkey) }];
   })));
   const { done, total } = progress(ctx);
   const pct = total ? Math.round((done / total) * 100) : 0;
@@ -709,8 +811,8 @@ async function renderLogger(exId, editId) {
       <div class="meta">${esc(metaText(ex, vkey))}</div>
       ${ex.note ? `<div class="note">${esc(ex.note)}</div>` : ''}
       ${m.v?.note ? `<div class="note">${esc(m.v.note)}</div>` : ''}
-      ${hintBadge(progressionHint(ex, last))}
       ${lastText(ex, last)}
+      ${coachHtml(coach(ex, sets, ctx.today, vkey))}
     </section>
     ${lastMatch ? `<div class="lastset">Last time, set ${position + 1}: ${fmtSet(ex, lastMatch)}</div>` : ''}
 
