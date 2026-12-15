@@ -229,8 +229,8 @@ function coach(ex, sets, today, vkey) {
   const n = Math.max(ex.sets || 0, top.length);
   const range = `${ex.repMin}–${ex.repMax}`;
   const plus1 = top.map(s => Math.min(ex.repMax, Math.max(ex.repMin, s.reps + 1)));
-  const targets = Array.from({ length: n }, (_, i) => plus1[Math.min(i, plus1.length - 1)]).join(', ');
-  const hold = `${loadText(m, ref, 0)} × ${targets}`;
+  const reps = Array.from({ length: n }, (_, i) => plus1[Math.min(i, plus1.length - 1)]);
+  const hold = `${loadText(m, ref, 0)} × ${reps.join(', ')}`;
 
   if (gap >= BREAK_DROP_DAYS) {
     const drop = tenPercentSteps(m, ref);
@@ -246,10 +246,8 @@ function coach(ex, sets, today, vkey) {
       next: `${loadText(m, ref, -1)} × ${ex.repMin}+` };
   }
 
-  // Every set at the top of the range. Earlier sets need a rep in reserve; the last set may go to failure.
-  const allTop = top.every(s => s.reps >= ex.repMax);
-  const spare = top.every((s, i) => (s.rir ?? 0) >= 1 || (i === top.length - 1 && top.length > 1));
-  if (allTop && spare) {
+  // Every working set at the top of the range (sets are meant to go to RIR 0–1): earn the next step.
+  if (top.every(s => s.reps >= ex.repMax)) {
     if (gap >= BREAK_HOLD_DAYS) {
       return { text: `Back after ${gap} days`, cls: '', why: 'Repeat this weight once before adding more.',
         next: `${loadText(m, ref, 0)} × ${ex.repMax}` };
@@ -273,16 +271,17 @@ function coach(ex, sets, today, vkey) {
         next: `${loadText(m, ref, -drop)} × ${ex.repMax}` };
     }
     if ((!minRir && avgOf(top.map(s => s.rir ?? 0)) >= 2) || !drop) {
-      const why = drop ? 'with 2+ in reserve. Take each set to RIR 1.' : 'Beat last time by a rep on any set.';
-      return { text: 'Stalled', cls: 'warn', why: `No rep gain in ${STALL_SESSIONS} sessions${drop ? ', ' : '. '}${why}`, next: hold };
+      const why = drop ? 'with 2+ in reserve. Take every set to 0–1.' : 'Beat last time by a rep on any set.';
+      return { text: 'Stalled', cls: 'warn', why: `No rep gain in ${STALL_SESSIONS} sessions${drop ? ', ' : '. '}${why}`, next: hold, reps };
     }
     return { text: 'Stalled: reset', cls: 'warn', why: `No rep gain in ${STALL_SESSIONS} sessions near failure. Drop about 10% and build back.`,
       next: `${loadText(m, ref, -drop)} × ${ex.repMax}` };
   }
 
-  const short = top.filter(s => s.reps < ex.repMax);
-  const why = short.length && avgOf(short.map(s => s.rir ?? 0)) >= minRir + 2 ? `You logged ${minRir + 2}+ in reserve last time. Use them.` : '';
-  return { text: '', cls: '', why, next: hold };
+  // Coach effort: any working set left with 2+ in reserve gets called out (not when 2+ is the safety floor).
+  const easy = minRir ? 0 : top.filter(s => (s.rir ?? 0) >= 2).length;
+  const why = easy ? `${easy} of ${top.length} sets had 2+ left. Take every set to 0–1.` : '';
+  return { text: '', cls: '', why, next: hold, reps };
 }
 
 function coachHtml(c) {
@@ -542,7 +541,7 @@ function fieldsHtml(m, vals) {
       <button type="button" data-step="reps" data-dir="1" aria-label="More reps">+</button>
     </div>
 
-    <div class="field-label"><span>RIR</span><small>${vals.lastSet ? (m.v?.minRir ? `last set: keep ${m.v.minRir}+` : 'last set: aim 0–1') : 'reps in reserve'}</small></div>
+    <div class="field-label"><span>RIR</span><small>${m.v?.minRir ? `keep ${m.v.minRir}+ (no spotter)` : 'aim 0–1 every set'}</small></div>
     <div class="rir">
       ${[0, 1, 2, 3, 4, 5].map(n => `<label><input type="radio" name="rir" value="${n}"${String(n) === String(vals.rir) ? ' checked' : ''}><span>${n}</span></label>`).join('')}
     </div>
@@ -560,7 +559,7 @@ function bindFields(form, m) {
     btn.onclick = () => {
       const input = form.elements[btn.dataset.step];
       const delta = (btn.dataset.step === 'weight' ? m.step : 1) * Number(btn.dataset.dir);
-      // Empty reps + tap: start from last time's reps (the placeholder).
+      // Empty reps + tap: start from the placeholder (this set's NEXT target, else last time's reps).
       const base = parseFloat(input.value) || (btn.dataset.step === 'reps' && input.placeholder ? Number(input.placeholder) - delta : 0);
       input.value = num(Math.max(0, round2(base + delta)));
       refresh();
@@ -778,6 +777,7 @@ async function renderLogger(exId, editId) {
   const unit = editing ? unitOf(editing) : unitFor(ex, vkey);
   const m = model(ex, vkey, unit);
   const last = lastSession(ex, sets, ctx.today, vkey);
+  const advice = coach(ex, sets, ctx.today, vkey);
   const setNum = editing ? editing.setNumber : mine.length + 1;
 
   // "Last time, set N" pairs by position among this variant's sets.
@@ -821,12 +821,12 @@ async function renderLogger(exId, editId) {
       ${ex.note ? `<div class="note">${esc(ex.note)}</div>` : ''}
       ${m.v?.note ? `<div class="note">${esc(m.v.note)}</div>` : ''}
       ${lastText(ex, last)}
-      ${coachHtml(coach(ex, sets, ctx.today, vkey))}
+      ${coachHtml(advice)}
     </section>
     ${lastMatch ? `<div class="lastset">Last time, set ${position + 1}: ${fmtSet(ex, lastMatch)}</div>` : ''}
 
     <form id="setform" autocomplete="off" novalidate>
-      ${fieldsHtml(m, { entry, reps: editing?.reps ?? '', rir: editing ? editing.rir : DEFAULT_RIR, notes: editing?.notes ?? '', repsPlaceholder: lastMatch?.reps ?? '', lastSet: !editing && setNum >= ex.sets })}
+      ${fieldsHtml(m, { entry, reps: editing?.reps ?? '', rir: editing ? editing.rir : DEFAULT_RIR, notes: editing?.notes ?? '', repsPlaceholder: advice?.reps?.[position] ?? lastMatch?.reps ?? '' })}
       ${editing ? '<button type="button" class="cancel" data-cancel>Cancel edit</button>' : ''}
     </form>
 
