@@ -260,8 +260,10 @@ function coach(ex, sets, today, vkey) {
   }
 
   // Stalled: the same load and unit for the last few sessions with no gain in average reps.
-  const run = hist.slice(0, STALL_SESSIONS);
-  if (run.length === STALL_SESSIONS && run.every(h => h.load === last.load && h.unit === last.unit)
+  // One-off single sets don't count as sessions here, and within a rep of repMax is never a stall.
+  const run = hist.filter(h => h.top.length >= Math.min(2, ex.sets || 1)).slice(0, STALL_SESSIONS);
+  if (run.length === STALL_SESSIONS && run[0] === last && avgOf(top.map(s => s.reps)) < ex.repMax - 1
+      && run.every(h => h.load === last.load && h.unit === last.unit)
       && avgOf(top.map(s => s.reps)) <= avgOf(run[run.length - 1].top.map(s => s.reps))) {
     const drop = tenPercentSteps(m, ref);
     if (minRir && drop) {
